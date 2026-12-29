@@ -9,13 +9,18 @@
  * Prints "- " lines and nothing else. Who reads the notes is RELEASE_NOTES_READER ("people using Grenade on their
  * iPhone"). Without ANTHROPIC_API_KEY, or when the call fails or the answer is not a list of bullets, it prints the
  * commit subjects as they are, so a release never waits on the model. Merges and github-actions[bot]'s commits are
- * left out. Node 22, no dependencies: every repo's release workflow downloads this one file and runs it.
+ * left out. A store's "What's New" is written the same way, by an app's weekly Publish workflow, with two more settings:
+ * RELEASE_NOTES_MAX_CHARS, the most characters the whole answer may have (Google Play takes 500), and
+ * RELEASE_NOTES_FALLBACK, one line printed in place of the commit subjects, which a store listing must never show.
+ * Node 22, no dependencies: every repo's release workflow downloads this one file and runs it.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 const MODEL = process.env.RELEASE_NOTES_MODEL || "claude-haiku-5-5";
 const READER = process.env.RELEASE_NOTES_READER || "people using Grenade";
+const MAX_CHARS = Number(process.env.RELEASE_NOTES_MAX_CHARS) || 0;
+const FALLBACK = process.env.RELEASE_NOTES_FALLBACK || "";
 const NOTHING = "- No change of its own.";
 
 const args = process.argv.slice(2);
@@ -62,7 +67,9 @@ This changelog is read by ${READER}. From the changes you are given, write the n
 - Say what changed for the reader, in plain words: what they can now do, what looks or works differently, what was fixed. Not how the code changed.
 - Leave out what this reader never sees: tests, CI, refactors, code comments, developer docs, version bumps, CHANGELOG edits. If nothing is left, answer exactly "- Small fixes and improvements."
 - Use only what the changes say. Never invent a feature, a number or a reason.
-- No people's names, no file paths, no code identifiers unless the reader types them (a command, a setting).`;
+- No people's names, no file paths, no code identifiers unless the reader types them (a command, a setting).${
+  MAX_CHARS ? `\n- The whole answer is at most ${Math.floor(MAX_CHARS * 0.8)} characters, so keep each bullet short and drop the smallest changes first.` : ""
+}`;
 
 async function rewrite(input) {
   const key = process.env.ANTHROPIC_API_KEY;
@@ -96,14 +103,16 @@ async function rewrite(input) {
   return null;
 }
 
-/** The answer if it is what a CHANGELOG section holds (1 to 10 "- " lines, any words before or after them dropped), else null. */
+/** The answer if it is what a CHANGELOG section holds (1 to 10 "- " lines, any words before or after them dropped, within
+ * RELEASE_NOTES_MAX_CHARS), else null. */
 function bullets(text) {
   const all = text.trim().split("\n").map((l) => l.trimEnd()).filter(Boolean);
   const first = all.findIndex((l) => l.startsWith("- "));
   const last = all.findLastIndex((l) => l.startsWith("- "));
   const lines = first < 0 ? [] : all.slice(first, last + 1);
   const ok = lines.length >= 1 && lines.length <= 10 && lines.every((l) => /^- \S/.test(l) && l.length <= 400);
-  return ok ? lines.join("\n") : null;
+  const fits = !MAX_CHARS || lines.join("\n").length <= MAX_CHARS;
+  return ok && fits ? lines.join("\n") : null;
 }
 
 let plain, input;
@@ -116,7 +125,7 @@ if (fromLines) {
   input = describe(list);
 }
 if (!plain) {
-  console.log(NOTHING);
+  console.log(FALLBACK || NOTHING);
 } else {
-  console.log((await rewrite(input)) ?? plain);
+  console.log((await rewrite(input)) ?? (FALLBACK || plain));
 }
